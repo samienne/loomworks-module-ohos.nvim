@@ -1,6 +1,7 @@
---- Tests for harmony.device_log filter args (specification.md
---- spec/modules/harmony.md §6.1) — `-t app` always present, `-L`
---- defaults to `I`, level overridable, and pid/tag still optional.
+--- Tests for harmony.device_log / device_log_options
+--- (spec/modules/harmony.md §6.1, §6.5; core §11.2): `shell hilog`, no
+--- `-L` / `-t`, `-P` only from opts.pid; the hook validates core's
+--- merged log options for an app package.
 
 local harmony = require("loomworks.modules.harmony")
 
@@ -49,26 +50,16 @@ describe("harmony.device_log", function()
             "no -t type filter by default — native LOG_CORE traffic must pass through")
     end)
 
-    it("applies -t when opts.type is given and valid", function()
-        local spec = harmony.device_log(tool_data, "S", { type = "app" })
-        assert.equals("app", find_hilog_pair(spec.args, "-t"))
-    end)
-
-    it("ignores invalid opts.type", function()
-        local spec = harmony.device_log(tool_data, "S", { type = "bogus" })
-        assert.is_nil(find_hilog_pair(spec.args, "-t"))
-    end)
-
     it("appends -P pid when pid given", function()
         local spec = harmony.device_log(tool_data, "S", { pid = 4321 })
         assert.is_true(contains(spec.args, "-P"))
         assert.is_true(contains(spec.args, "4321"))
     end)
 
-    it("appends -T tag when tag given", function()
-        local spec = harmony.device_log(tool_data, "S", { tag = "MyTag" })
-        assert.is_true(contains(spec.args, "-T"))
-        assert.is_true(contains(spec.args, "MyTag"))
+    it("takes the core 0.2.4 shape { pid, options }; options do not reach the command", function()
+        local spec = harmony.device_log(tool_data, "S",
+            { pid = 77, options = { level = "W", prefilter = "strict", strict_pid = true } })
+        assert.same({ "-t", "S", "shell", "hilog", "-P", "77" }, spec.args)
     end)
 
     it("does not append -P / -T when not given", function()
@@ -78,7 +69,54 @@ describe("harmony.device_log", function()
     end)
 end)
 
-describe("harmony.device_log_options", function()
+describe("harmony.device_log_options (core 0.2.4: options passed)", function()
+    it("{} resolves the app defaults: level I, prefilter strict, strict_pid", function()
+        assert.same({ level = "I", prefilter = "strict", strict_pid = true },
+            harmony.device_log_options({}, {}))
+    end)
+
+    it("level and prefilter resolve; app-related / all drop -P", function()
+        assert.same({ level = "D", prefilter = "app-related", strict_pid = false },
+            harmony.device_log_options({}, { level = "d", prefilter = "app-related" }))
+        assert.same({ level = "I", prefilter = "all", strict_pid = false },
+            harmony.device_log_options({}, { prefilter = "all" }))
+        assert.same({ level = "E", prefilter = "strict", strict_pid = true },
+            harmony.device_log_options({}, { show = "hilog", level = "E", prefilter = "strict" }))
+    end)
+
+    it("is pure: setup values do not leak into a call with options", function()
+        harmony.setup({ device_log_level = "F", device_log_strict_pid = false })
+        local r = harmony.device_log_options({}, {})
+        harmony.setup({ device_log_level = "I", device_log_strict_pid = true })
+        assert.same({ level = "I", prefilter = "strict", strict_pid = true }, r)
+    end)
+
+    it("refuses an unknown key, naming it and the known ones", function()
+        local r, err = harmony.device_log_options({}, { lvl = "W" })
+        assert.is_nil(r)
+        assert.is_truthy(err:find("unknown option 'lvl'", 1, true), err)
+        assert.is_truthy(err:find("known: show, prefilter, level", 1, true), err)
+    end)
+
+    it("refuses the options an app package cannot honour", function()
+        for k, v in pairs({ tag = "T", proc = "p", grep = "x", exclude = "y", tail = 10 }) do
+            local r, err = harmony.device_log_options({}, { [k] = v })
+            assert.is_nil(r, k)
+            assert.is_truthy(err:find("option '" .. k .. "' does not apply to an app package", 1, true), err)
+        end
+        local r1, e1 = harmony.device_log_options({}, { prefilter = "pid" })
+        assert.is_nil(r1)
+        assert.is_truthy(e1:find("prefilter", 1, true), e1)
+        local r2, e2 = harmony.device_log_options({}, { show = "both" })
+        assert.is_nil(r2)
+        assert.is_truthy(e2:find("show", 1, true), e2)
+        local r3, e3 = harmony.device_log_options({}, { level = "Q" })
+        assert.is_nil(r3)
+        assert.is_truthy(e3:find("level", 1, true), e3)
+    end)
+end)
+
+describe("harmony.device_log_options (core <= 0.2.3: no options)", function()
     it("strict_pid defaults to true", function()
         local opts = harmony.device_log_options({})
         assert.is_true(opts.strict_pid)

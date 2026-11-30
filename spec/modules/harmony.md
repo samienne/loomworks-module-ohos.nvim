@@ -149,7 +149,8 @@ HarmonyOS device connector.
 | `device_launch` | `hdc -t <serial> shell aa start -a <ability> -b <bundle>` |
 | `device_stop` | `hdc -t <serial> shell aa force-stop -b <bundle>` |
 | `device_pid` | `hdc -t <serial> shell pidof <bundle>` |
-| `device_log` | `hdc -t <serial> shell hilog [-P pid] [-T tag] [-t type]` (streaming) |
+| `device_log_options` | validates and resolves the log options (§6.5); no command |
+| `device_log` | `hdc -t <serial> shell hilog [-P pid]` (streaming) |
 | `device_log_clear` | `hdc -t <serial> shell hilog -r` |
 
 `hdc` is `tool_data.hdc`, which the ohos SDK provider resolves from the
@@ -167,8 +168,9 @@ top-level `hdc hilog` passthrough, which ignores filter flags). The
 filtering strategy mirrors what DevEco Studio surfaces as "All logs
 of selected App":
 
-- `-P <pid>` — passed by the session tracker once the app's PID has
-  resolved. The primary volume reducer: it limits the stream to the
+- `-P <pid>` — passed by core (`opts.pid`) once the app's PID has
+  resolved, when `device_log_options` resolved `strict_pid` (prefilter
+  `strict`, the default; §6.5). The primary volume reducer: it limits the stream to the
   app's own process across **all log types**, which is what the
   user actually wants when watching an app run. Native HarmonyOS
   code that logs through `OH_LOG_Print(LOG_CORE, ...)` comes through
@@ -180,10 +182,14 @@ of selected App":
   done entirely client-side via the soft filter on the ring buffer,
   which is reliable, fast, and can be retuned live without
   restarting the stream.
-- **No `-t <type>` filter by default**. Native log calls land on
-  type `core`, not `app`, so restricting to `app` would silently
-  drop half the stream. Callers may pass `opts.type` if they have a
-  specific reason to filter.
+- **No `-t <type>` filter**. Native log calls land on type `core`,
+  not `app`, so restricting to `app` would silently drop half the
+  stream.
+
+`device_log(tool_data, serial, opts)` takes core's `{ pid?, options }`
+(core §11.2); `options`, the resolved table, does not shape the command —
+its `level` and `prefilter` are applied by core's client. No option value
+ever becomes device command text.
 
 The client-side prefilter (pid OR proc-contains-bundle) still runs
 as defense-in-depth and to catch transient PID changes. When the
@@ -192,6 +198,7 @@ doesn't, the prefilter remains the correctness backstop.
 
 #### 6.1.1 Soft-level changes mid-stream
 
+The view starts at the `level` the log options resolved (§6.5).
 Setting the level via `loomworks.set_device_log_level(...)` or
 `:LoomworksDeviceLogLevel <D|I|W|E|F>` updates the **client-side
 soft filter** on the live view. The ring buffer re-renders against
@@ -203,16 +210,18 @@ asymmetry that earlier hard-level filtering had is gone, since the
 hilog stream is unfiltered by level and every line that ever came
 through is in the buffer.
 
-#### 6.1.2 Helper-process logs (`device_log_strict_pid = false`)
+#### 6.1.2 Helper-process logs (`prefilter = app-related`)
 
 Some apps spawn helper processes that emit hilog lines under a
-different PID but for the same bundle. With strict PID filtering
-on (the default), those lines are dropped on the device. Setting
-`device_log_strict_pid = false` at setup tells the session tracker
-to omit `-P` from the hilog command; the client-side prefilter (pid
-OR proc-contains-bundle) then becomes the only PID guard, and
-helper-process logs flow through. Volume increases — measurably on
-busy devices — so this is opt-in.
+different PID but for the same bundle. With prefilter `strict` (the
+default), those lines are dropped on the device by `-P`. The log option
+`prefilter = app-related` (or `all`) resolves `strict_pid = false`, so
+`-P` is omitted from the hilog command; core's client-side prefilter
+(pid OR proc-contains-bundle, or nothing for `all`) then becomes the only
+PID guard, and helper-process logs flow through. Volume increases —
+measurably on busy devices — so this is opt-in. (With an older core,
+lw ≤ 0.2.3, that does not pass options, the editor setup option
+`device_log_strict_pid = false` was the switch.)
 
 `hdc` on Windows requires backslash-separated paths; the module
 normalises `/` → `\` for install artifact paths.
@@ -342,14 +351,33 @@ rejected with an error naming it and listing the known keys:
 Empty `tag` / `proc` / `grep` / `exclude` mean unset. Option values are
 data only; none ever becomes device command text.
 
+**App packages** (this module, core §11.2 `device_log_options`). Core's
+client of a module-launched app receives only the level, and core applies
+its own session prefilter, so an app takes only `show` (`hilog`),
+`prefilter` (`strict`, `app-related` or `all`; core has no `pid` mode)
+and `level`. The soft filters `tag`, `proc`, `grep`, `exclude` and `tail`
+— which nothing would apply — and `prefilter = pid` are refused with an
+error naming the key, never accepted unused. The options come from the
+project's `device_log` table in its module section
+(`projects.<p>.harmony.device_log`), then the launch configuration's, then
+`--log`, later winning per key (core §11.3 "Log options").
+
+`device_log_options(tool_data, options)` is pure (core §11.2): it resolves
+the merged map against `hilog.DEFAULTS.hap` and returns
+`{ level, prefilter, strict_pid }`, `strict_pid` true exactly when
+`prefilter` is `strict` (§6.1.2). The editor setup options
+`device_log_level` / `device_log_strict_pid` are module-global state and
+so do not take part; they are read only when an older core (lw ≤ 0.2.3)
+calls the hook without options.
+
 **Defaults by target type** (`hilog.DEFAULTS`):
 
 | | `.hap` app (this module) | native executable (ohos runner) |
 |--|--|--|
 | `show` | `hilog` — the view opens live | `stdout` live; hilog captured and printed filtered (last `tail` lines) only on failure or crash |
-| `prefilter` | `strict` (`device_log_strict_pid = false` keeps today's no-`-P` opt-out) | `pid` (the stream is already restricted by `-P`; proc is unreliable for native programs) |
-| `level` | `I` (setup `device_log_level` overrides in the editor view) | `W` while hilog is shown only on failure; `I` when `show` is `hilog` or `both` |
-| `tail` | 30 (unused) | 30 |
+| `prefilter` | `strict` (`app-related` / `all` drop `-P`, §6.1.2) | `pid` (the stream is already restricted by `-P`; proc is unreliable for native programs) |
+| `level` | `I` | `W` while hilog is shown only on failure; `I` when `show` is `hilog` or `both` |
+| `tail` | refused | 30 |
 
 The resolved show policy is core's `{ program, log, tail }`: `stdout` →
 `{ live, on_failure }`, `hilog` → `{ off, live }`, `both` → `{ live, live }`
