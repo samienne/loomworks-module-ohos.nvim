@@ -227,11 +227,22 @@ describe("hilog.resolve_options", function()
         assert.same({ program = "off", log = "live", tail = 30 }, o.show_policy)
     end)
 
-    it("accepts prefilter = pid for either target type", function()
+    it("accepts prefilter = pid for a native executable only", function()
         assert.equals("pid", assert(hilog.resolve_options({ prefilter = "pid" }, "native")).prefilter)
-        assert.equals("pid", assert(hilog.resolve_options({ prefilter = "pid" }, "hap")).prefilter)
+        local o, perr = hilog.resolve_options({ prefilter = "pid" }, "hap")
+        assert.is_nil(o)
+        assert.is_truthy(perr:find("one of strict, app-related, all", 1, true), perr)
         local _, err = hilog.resolve_options({ prefilter = "loose" }, "native")
         assert.is_truthy(err:find("one of pid, strict, app-related, all", 1, true), err)
+    end)
+
+    it("hap refuses the soft filters and tail, naming the key", function()
+        for _, k in ipairs({ "tag", "proc", "grep", "exclude", "tail" }) do
+            local o, err = hilog.resolve_options({ [k] = "1" }, "hap")
+            assert.is_nil(o, k)
+            assert.equals("device_log: option '" .. k .. "' does not apply to an app package"
+                .. " launched by the harmony module (it takes: show, prefilter, level)", err)
+        end
     end)
 
     it("hap rejects show values other than hilog", function()

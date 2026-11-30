@@ -268,6 +268,17 @@ M.OPTION_KEYS = { "show", "prefilter", "level", "tag", "proc", "grep", "exclude"
 local SHOW = { stdout = true, hilog = true, both = true }
 local PREFILTER = { pid = true, strict = true, ["app-related"] = true, all = true }
 
+--- The keys an app package (`.hap`, launched by the harmony module, core
+--- §11) honours. Core's client of a module-launched program applies only
+--- the level and core's own session prefilter (core §11.2
+--- `device_log_options`), so the soft filters (`tag`, `proc`, `grep`,
+--- `exclude`) and `tail` are refused for it rather than accepted unused.
+M.APP_OPTION_KEYS = { "show", "prefilter", "level" }
+
+--- Prefilter modes core's session prefilter has (core §11.2); `pid` is
+--- the runner's and is refused for an app package.
+local APP_PREFILTER = { strict = true, ["app-related"] = true, all = true }
+
 --- Defaults by target type. `level = nil` means "derived from show".
 M.DEFAULTS = {
     -- .hap app (harmony module, core §11): the view opens live.
@@ -321,6 +332,17 @@ function M.resolve_options(options, target_type)
                 tostring(k), known_keys())
         end
     end
+    if target_type == "hap" then
+        local app = {}
+        for _, k in ipairs(M.APP_OPTION_KEYS) do app[k] = true end
+        for _, k in ipairs(keys) do
+            if not app[k] then
+                return nil, string.format("device_log: option '%s' does not apply to an app"
+                    .. " package launched by the harmony module (it takes: %s)",
+                    tostring(k), table.concat(M.APP_OPTION_KEYS, ", "))
+            end
+        end
+    end
 
     local o = {}
 
@@ -336,7 +358,11 @@ function M.resolve_options(options, target_type)
     o.show = show or defaults.show
 
     local pf = options.prefilter
-    if pf ~= nil and (type(pf) ~= "string" or not PREFILTER[pf]) then
+    if target_type == "hap" then
+        if pf ~= nil and (type(pf) ~= "string" or not APP_PREFILTER[pf]) then
+            return nil, bad("prefilter", pf, "one of strict, app-related, all for an app package")
+        end
+    elseif pf ~= nil and (type(pf) ~= "string" or not PREFILTER[pf]) then
         return nil, bad("prefilter", pf, "one of pid, strict, app-related, all")
     end
     o.prefilter = pf or defaults.prefilter
