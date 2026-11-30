@@ -1075,9 +1075,6 @@ M.HILOG_LEVELS = require("loomworks-module-ohos.hilog").LEVELS
 --- Default soft-filter level when nothing is specified.
 M.HILOG_DEFAULT_LEVEL = "I"
 
---- Allowed hilog `-t` (log type) values. Used to validate `opts.type`.
-M.HILOG_TYPES = { app = true, init = true, core = true, kmsg = true }
-
 --- Configure the harmony module. Plugin wrappers call this from their
 --- own `setup({...})` API.
 --- @param opts? { device_log_level?: "D"|"I"|"W"|"E"|"F", device_log_strict_pid?: boolean }
@@ -1122,14 +1119,35 @@ function M.set_device_log_level(level)
     return true
 end
 
---- Module interface: report the device-log soft filter level and
---- on-device PID-strictness for a given tool_data. session_tracker
---- calls this to drive the `-P <pid>` decision and the initial soft
---- filter in the device_log view.
+--- Module interface (core §11.2 `device_log_options`): validate the log
+--- options of one app's log stream and resolve them against the app
+--- defaults (`hilog.DEFAULTS.hap`: level `I`, prefilter `strict`).
+---
+--- `options` is core's merged, opaque option map (the project's
+--- `device_log`, then the launch configuration's, then `--log`; `{}` when
+--- none is set). Only `show` (`hilog`), `prefilter` (`strict` |
+--- `app-related` | `all`) and `level` apply to an app package; any other
+--- key — unknown, or a soft filter / `tail` the client of a
+--- module-launched program cannot apply — refuses the stream with an
+--- error naming it (spec/modules/harmony.md §6.5).
+---
+--- Pure: reads only its arguments. `strict_pid` follows `prefilter`:
+--- `strict` restricts the stream on the device with `-P <pid>`;
+--- `app-related` / `all` omit `-P` so helper processes of the bundle
+--- reach core's prefilter.
+---
+--- Older core (lw ≤ 0.2.3) calls `device_log_options(tool_data)` with no
+--- options; that call shape answers from the setup values as before.
 --- @param _tool_data table
---- @return { level: "D"|"I"|"W"|"E"|"F", strict_pid: boolean }
-function M.device_log_options(_tool_data)
-    return { level = device_log_level, strict_pid = device_log_strict_pid }
+--- @param options? table<string, any>
+--- @return { level: "D"|"I"|"W"|"E"|"F", prefilter?: "strict"|"app-related"|"all", strict_pid: boolean }|nil resolved, string|nil err
+function M.device_log_options(_tool_data, options)
+    if options == nil then
+        return { level = device_log_level, strict_pid = device_log_strict_pid }
+    end
+    local o, err = require("loomworks-module-ohos.hilog").resolve_options(options, "hap")
+    if not o then return nil, err end
+    return { level = o.level, prefilter = o.prefilter, strict_pid = o.prefilter == "strict" }
 end
 
 --- Return command spec for streaming device logs.
@@ -1139,25 +1157,22 @@ end
 --- ignores filter flags, whereas `shell hilog` lets us apply filters
 --- on-device where they actually work.
 ---
---- Volume reduction comes from `-P <pid>` when the caller knows the
---- app's PID — that limits the stream to the app's own process across
---- all log types, matching DevEco Studio's "All logs of selected App"
---- behaviour. The hilog `-L` (level) flag is **not** applied at the
---- device: in practice it suppresses some native log paths whose
---- effective level isn't always what the caller expects, so we filter
---- by level only on the client side via the soft filter (see
---- spec/modules/harmony.md §6.1).
+--- Volume reduction comes from `-P <pid>` when core passes the app's
+--- PID (it does when `device_log_options` resolved `strict_pid`) — that
+--- limits the stream to the app's own process across all log types,
+--- matching DevEco Studio's "All logs of selected App" behaviour. The
+--- hilog `-L` (level) flag is **not** applied at the device: in practice
+--- it suppresses some native log paths whose effective level isn't
+--- always what the caller expects, so level filtering is client-side
+--- only (see spec/modules/harmony.md §6.1). No `-t <type>` filter either:
+--- native code logs on type `core`.
 ---
---- Optional filters:
----   * `opts.pid`   → `-P <pid>` (filter by process id)
----   * `opts.type`  → `-t <type>` (`app`/`init`/`core`/`kmsg`); only
----     applied when explicitly requested. Invalid types are silently
----     dropped rather than rejected so callers don't have to validate.
----   * `opts.tag`   → `-T <tag>` (filter by hilog tag)
+--- `opts.options` (the resolved log options) does not shape the
+--- command: its `level` and `prefilter` are applied by core's client.
 ---
 --- @param tool_data table
 --- @param device_serial string
---- @param opts? { pid?: number, type?: string, tag?: string }
+--- @param opts? { pid?: number, options?: table }
 --- @return { cmd: string, args: string[] }
 function M.device_log(tool_data, device_serial, opts)
     opts = opts or {}
@@ -1165,17 +1180,9 @@ function M.device_log(tool_data, device_serial, opts)
         "-t", device_serial,
         "shell", "hilog",
     }
-    if opts.type and M.HILOG_TYPES[opts.type] then
-        args[#args + 1] = "-t"
-        args[#args + 1] = opts.type
-    end
     if opts.pid then
         args[#args + 1] = "-P"
         args[#args + 1] = tostring(opts.pid)
-    end
-    if opts.tag and opts.tag ~= "" then
-        args[#args + 1] = "-T"
-        args[#args + 1] = opts.tag
     end
     return {
         cmd = tool_data.hdc,

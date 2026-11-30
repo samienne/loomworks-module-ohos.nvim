@@ -40,7 +40,7 @@ module index and checks it is compatible with the running `lw`.
 
 The Neovim-side `:LoomworksDeviceLogLevel` command and the
 `device_log_level` / `device_log_strict_pid` setup options are not
-available with `lw` 0.2; set the hilog level per run with the `--log`
+available with `lw` 0.2; set the hilog level and prefilter with the log
 options below.
 
 ## How it integrates
@@ -70,7 +70,14 @@ Runs on a device accept hilog options, from a launch configuration's
 `exclude` (Lua patterns), `tail`. For a native executable the default is
 program output live and hilog — selected by the program's pid
 (`prefilter=pid`), level `W`, last 30 lines — printed only when the run
-fails; e.g. `lw run P Runner --log show=both --log level=D`. See
-[`spec/modules/harmony.md`](spec/modules/harmony.md) §6.5.
+fails; e.g. `lw run P Runner --log show=both --log level=D`.
+
+A HarmonyOS app (`.hap`) takes `level`, `prefilter` (`strict`, the
+default, filters by the app's pid on the device; `app-related` / `all`
+also keep the bundle's helper processes) and `show=hilog`, from the
+project's `harmony.device_log` table, the launch configuration's
+`device_log` table or `--log` (needs `lw` 0.2.4 or later). The other
+options don't apply to an app and are refused with an error naming them.
+See [`spec/modules/harmony.md`](spec/modules/harmony.md) §6.5.
 
 [loomworks]: https://github.com/samienne/loomworks
